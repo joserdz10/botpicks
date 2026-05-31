@@ -557,20 +557,17 @@ class ResultsTracker:
 
     @staticmethod
     def _winning_outcome(market: dict[str, Any]) -> str | None:
-        outcomes = parse_json_value(market.get("outcomes"), fallback=[])
-        prices = parse_json_value(market.get("outcomePrices"), fallback=[])
-        if not isinstance(outcomes, list) or not isinstance(prices, list):
-            return None
-        if len(outcomes) != len(prices) or not outcomes:
-            return None
+        """Wrapper sobre `services._resolver_utils.pick_winning_outcome`.
 
-        numeric_prices = [safe_float(price, default=-1.0) for price in prices]
-        max_price = max(numeric_prices)
-        if max_price < 0.98:
-            return None
+        La lógica está en un módulo puro (sin SQLAlchemy) para poder testarla
+        en aislamiento. El umbral por defecto es 0.80 cuando el mercado ya
+        está cerrado/resolved, 0.98 cuando todavía no — antes era 0.98 fijo
+        y descartaba muchos cierres legítimos como VOID.
 
-        winner_index = numeric_prices.index(max_price)
-        return str(outcomes[winner_index])
+        Configurable vía env: RESULT_TRACKER_MIN_WINNER_PRICE.
+        """
+        from services._resolver_utils import pick_winning_outcome
+        return pick_winning_outcome(market)
 
     @staticmethod
     def _estimated_profit_loss(status: str, avg_price: float | None) -> float | None:

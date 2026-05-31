@@ -642,13 +642,28 @@ class InternalLeaderboardService:
         if not record:
             return 1.0
         closed = record.wins + record.losses
-        if closed <= 0:
+        # Con prior Beta(2,2) ya no hace falta el early-return cuando closed=0:
+        # 0-0 → 0.5 (neutral) y el confidence base se queda en ~0.97, no en 1.0.
+        # Mantenemos el early-return solo si el record realmente no tiene actividad
+        # (defensa contra wallets recién insertadas).
+        if closed <= 0 and (record.total_picks or 0) <= 0:
             return 1.0
-        sample = self._sample_confidence(closed)
-        win_component = max(0.0, min(record.win_rate / 100.0, 1.0))
+
+        # Beta-Binomial smoothing — el mismo que aplica WalletPerformanceService.
+        # Reimportamos para no acoplar módulos circularmente.
+        from services.wallet_performance import _smoothed_win_rate
+
+        smoothed_wr = _smoothed_win_rate(record.wins, record.losses)
+        sample = self._sample_confidence(max(closed, 0))
+        win_component = max(0.0, min(smoothed_wr / 100.0, 1.0))
         roi_component = max(0.0, min((record.roi_estimated + 50.0) / 150.0, 1.0))
         streak_component = 0.1 if record.current_streak > 0 else -0.1 if record.current_streak < -1 else 0.0
-        confidence = 0.75 + (win_component * 0.45 * sample) + (roi_component * 0.25 * sample) + streak_component
+        confidence = (
+            0.75
+            + (win_component * 0.45 * sample)
+            + (roi_component * 0.25 * sample)
+            + streak_component
+        )
         return max(0.65, min(confidence, 1.85))
 
     def format_leaderboard(self, data: dict[str, Any]) -> str:
