@@ -1,0 +1,99 @@
+name: tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+# Cancela corridas previas de la misma branch / PR si llega un push nuevo.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # El repo usa anotaciones PEP-604 (`str | None`) que requieren 3.10+.
+        # No probamos 3.9 a propósito.
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install runtime + test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          pip install pytest
+
+      - name: Run pytest
+        run: |
+          if [ -d tests ] && [ -n "$(find tests -name 'test_*.py' -print -quit)" ]; then
+            pytest tests/ -v
+          else
+            echo "::notice::No tests detected in tests/ — skipping. Esto es esperado en main hasta que mergeen los PRs con suite de tests."
+          fi
+
+  lint-import:
+    name: import smoke (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+      - name: Import every services/ module
+        # Falla rápido si una refactorización rompe los imports — es más barato
+        # que descubrirlo en producción.
+        run: |
+          python - <<'EOF'
+          import importlib
+          import pathlib
+          import sys
+
+          root = pathlib.Path("services")
+          if not root.exists():
+              print("no services/ directory; nothing to import")
+              raise SystemExit(0)
+
+          failures = []
+          for path in sorted(root.glob("*.py")):
+              if path.stem.startswith("_") and path.stem != "__init__":
+                  # Módulos privados los importamos también — pruebas mías
+                  # (_smoothing, _resolver_utils, _logistic_calibration) viven ahí.
+                  pass
+              module = f"services.{path.stem}" if path.stem != "__init__" else "services"
+              try:
+                  importlib.import_module(module)
+                  print(f"  ok  {module}")
+              except Exception as e:
+                  failures.append((module, repr(e)))
+                  print(f"  FAIL {module}: {e}")
+          if failures:
+              print(f"\n{len(failures)} módulos fallaron al importar.")
+              sys.exit(1)
+          EOF

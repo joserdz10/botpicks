@@ -1,4 +1,5 @@
 import asyncio
+import os
 from datetime import datetime
 from typing import Any
 
@@ -6,6 +7,7 @@ from sqlalchemy import func
 
 from db.database import SessionLocal, init_db
 from db.models import Prediction, PredictionTrader, WalletSportStats
+from services._smoothing import smoothed_win_rate as _smoothed_win_rate
 from utils.helpers import clamp, safe_float
 
 
@@ -176,13 +178,31 @@ class WalletPerformanceService:
                     .filter(func.lower(WalletSportStats.sport) == sport.lower())
                     .first()
                 )
-            if not record or record.total_picks < 3:
+            if not record:
                 return 1.0
 
-            win_component = clamp(record.win_rate / 100.0, 0.0, 1.0)
+            # Calcular wins/losses desde los stats persistidos para reaplicar el
+            # suavizado en caliente. (No modificamos la tabla — agregar columna
+            # `win_rate_smoothed` sería más limpio pero requiere migración.)
+            wins = int(record.wins or 0)
+            losses = int(record.losses or 0)
+            closed = wins + losses
+
+            # Con prior Beta(2,2), el peor caso (0-0) ya da 50 % y no 0 %.
+            # Bajamos el umbral de min picks porque el suavizado nos protege.
+            if closed < 1 and record.total_picks < 1:
+                return 1.0
+
+            smoothed_wr = _smoothed_win_rate(wins, losses)
+            win_component = clamp(smoothed_wr / 100.0, 0.0, 1.0)
             roi_component = clamp((record.roi_estimated + 100.0) / 200.0, 0.0, 1.0)
             experience_component = clamp(record.total_picks / 25.0, 0.2, 1.0)
-            confidence = 0.75 + (win_component * 0.45) + (roi_component * 0.25) + (experience_component * 0.15)
+            confidence = (
+                0.75
+                + (win_component * 0.45)
+                + (roi_component * 0.25)
+                + (experience_component * 0.15)
+            )
             return clamp(confidence, 0.75, 1.75)
 
     def _calculate_stats_sync(
@@ -234,12 +254,19 @@ class WalletPerformanceService:
                 voids += 1
 
         closed = wins + losses
+        raw_win_rate = (wins / closed * 100.0) if closed else 0.0
+        smoothed_win_rate = _smoothed_win_rate(wins, losses)
         return {
             "total_picks": total_all,
             "wins": wins,
             "losses": losses,
             "voids": voids,
-            "win_rate": (wins / closed * 100.0) if closed else 0.0,
+            # `win_rate` queda como el crudo por compatibilidad con consumidores
+            # (UI / leaderboards) que lo muestran al usuario tal cual.
+            "win_rate": raw_win_rate,
+            # Nuevo: win rate Beta-Binomial — el que debe usarse para CUALQUIER
+            # decisión interna (confidence score, ranking, gates).
+            "win_rate_smoothed": smoothed_win_rate,
             "roi_estimated": (sum(roi_values) / len(roi_values) * 100.0) if roi_values else 0.0,
             "avg_smart_money_score": (sum(scores) / len(scores)) if scores else 0.0,
             "last_pick_at": last_pick_at,

@@ -428,6 +428,24 @@ class SmartMoneyEngine:
 
     @staticmethod
     def _is_premium_top3_payload(payload: dict[str, Any]) -> bool:
+        # Si el signal logistic calibrado está habilitado y hay modelo
+        # entrenado, usar edge vs mercado como gate. Si no, fallback al
+        # filtro histórico (score >= 90 + momio en rango).
+        if os.getenv("LOGISTIC_SIGNAL_ENABLED", "false").lower() == "true":
+            try:
+                from services.logistic_signal import should_emit as _logistic_should_emit
+                if _logistic_should_emit(payload):
+                    return True
+                # Si el modelo existe pero no aprueba, lo respetamos —
+                # NO caemos al filtro viejo (sería contradictorio).
+                from services.logistic_signal import load_model
+                if load_model() is not None:
+                    return False
+                # Si no hay modelo entrenado todavía, sí caemos al filtro original
+                # para no quedarnos sin alertas durante el período de bootstrap.
+            except Exception:  # pragma: no cover — solo logging, no romper UX
+                pass
+
         min_score = safe_float(os.getenv("MIN_ALERT_CONFIDENCE_SCORE"), 90.0)
         return (
             safe_float(payload.get("confidence_score")) >= min_score
